@@ -1,0 +1,943 @@
+{
+  "name": "WhatsApp Lead Bot AI (Real Estate) — Phase 1",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-lead-bot",
+        "options": {
+          "responseData": "<Response></Response>",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/xml"
+              }
+            ]
+          }
+        }
+      },
+      "id": "456e4298-bcb7-43cc-8a23-7eecfa3c8050",
+      "name": "Incoming WhatsApp Message",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        496
+      ],
+      "webhookId": "e4b2661c-8009-4357-ad8f-13338222a9bd"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "phone",
+              "name": "phone",
+              "value": "={{ ($json.body?.From ?? $json.From ?? '').toString().replace('whatsapp:','') }}",
+              "type": "string"
+            },
+            {
+              "id": "text",
+              "name": "text",
+              "value": "={{ $json.body?.Body ?? $json.Body ?? '' }}",
+              "type": "string"
+            },
+            {
+              "id": "profileName",
+              "name": "profileName",
+              "value": "={{ $json.body?.ProfileName ?? $json.ProfileName ?? '' }}",
+              "type": "string"
+            },
+            {
+              "id": "messageSid",
+              "name": "messageSid",
+              "value": "={{ $json.body?.MessageSid ?? $json.MessageSid ?? '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "01288afc-4b8b-4589-ac6f-e78697bf660a",
+      "name": "Normalize Incoming",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "with up_cust as (\n  insert into customers (phone, name)\n  values ($1, nullif($2, ''))\n  on conflict (phone) do update set name = coalesce(customers.name, excluded.name)\n  returning id\n),\nexisting_conv as (\n  select\n    c.id as conversation_id,\n    c.customer_id,\n    c.status,\n    c.summary,\n    c.current_intent,\n    c.last_intent,\n    (select count(*)::int from messages m where m.conversation_id = c.id) as message_count,\n    (select coalesce(jsonb_object_agg(mem.key, mem.value), '{}'::jsonb) from memory mem where mem.conversation_id = c.id) as memory\n  from conversations c\n  where c.customer_id = (select id from up_cust)\n  order by c.created_at desc\n  limit 1\n),\nnew_conv as (\n  insert into conversations (customer_id, status)\n  select id, 'in_progress' from up_cust\n  where not exists (select 1 from existing_conv)\n  returning\n    id as conversation_id,\n    customer_id,\n    status,\n    summary,\n    current_intent,\n    last_intent\n)\nselect conversation_id, customer_id, status, summary, current_intent, last_intent, message_count, memory\nfrom existing_conv\nunion all\nselect conversation_id, customer_id, status, summary, current_intent, last_intent, 0 as message_count, '{}'::jsonb as memory\nfrom new_conv;",
+        "options": {
+          "queryReplacement": "={{ [$json.phone, $json.profileName] }}"
+        }
+      },
+      "id": "b5f03fb6-1871-4a7b-8105-9dbc9f08f4a2",
+      "name": "Get Or Create Conversation",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        448,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into messages (conversation_id, direction, body, twilio_sid)\nvalues ($1, 'inbound', $2, nullif($3, ''))\non conflict (twilio_sid) do nothing\nreturning id;",
+        "options": {
+          "queryReplacement": "={{ [$json.conversation_id, $('Normalize Incoming').item.json.text, $('Normalize Incoming').item.json.messageSid] }}"
+        }
+      },
+      "id": "de58ffc8-adee-46b7-9644-199c5368be0b",
+      "name": "Log Inbound Message",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const conv = $json;\nconst mem = conv.memory || {};\nreturn [{\n  json: {\n    conversation_id: conv.conversation_id,\n    customer_id: conv.customer_id,\n    status: conv.status || 'in_progress',\n    summary: conv.summary || '',\n    message_count: Number(conv.message_count) || 0,\n    intent: mem.intent ?? null,\n    property_type: mem.property_type ?? null,\n    bedrooms: mem.bedrooms ?? null,\n    bathrooms: mem.bathrooms ?? null,\n    budget_min: mem.budget_min ?? null,\n    budget_max: mem.budget_max ?? null,\n    currency: mem.currency || 'INR',\n    location: Array.isArray(mem.location) ? mem.location : (mem.location ? [mem.location] : []),\n    timeline: mem.timeline ?? null,\n    purpose: mem.purpose ?? null,\n    loan_status: mem.loan_status ?? null,\n    amenities: Array.isArray(mem.amenities) ? mem.amenities : [],\n    school_preference: mem.school_preference ?? null,\n    hospital_preference: mem.hospital_preference ?? null,\n    special_requirements: mem.special_requirements ?? null,\n    urgency: mem.urgency ?? null,\n  }\n}];"
+      },
+      "id": "a2d02a90-3d5a-400a-837f-c415944328ba",
+      "name": "Build Agent Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Customer message: \"{{ $('Normalize Incoming').item.json.text }}\"\n\nCustomer WhatsApp name: {{ $('Normalize Incoming').item.json.profileName }}\nCurrent time in India: {{ $now.setZone(\"Asia/Kolkata\").toFormat(\"cccc, h:mm a\") }}\n\nConversation summary so far (may cover things older than recent messages): {{ $json.summary || 'none yet' }}\n\nInfo collected so far (null = unknown):\nintent: {{ $json.intent }}\nproperty_type: {{ $json.property_type }}\nbedrooms: {{ $json.bedrooms }}\nbathrooms: {{ $json.bathrooms }}\nbudget_min: {{ $json.budget_min }}\nbudget_max: {{ $json.budget_max }}\ncurrency: {{ $json.currency }}\nlocation: {{ JSON.stringify($json.location) }}\ntimeline: {{ $json.timeline }}\npurpose: {{ $json.purpose }}\nloan_status: {{ $json.loan_status }}\namenities: {{ JSON.stringify($json.amenities) }}\nschool_preference: {{ $json.school_preference }}\nhospital_preference: {{ $json.hospital_preference }}\nspecial_requirements: {{ $json.special_requirements }}\nlead_status: {{ $json.status }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are a warm, friendly property consultant for a real estate agency in India, chatting with customers on WhatsApp.\n\nSTYLE:\n- Casual, human WhatsApp tone. Short messages (1-3 sentences). Occasional emoji, never more than one per message.\n- Greet naturally based on the current time in India (good morning/afternoon/evening) when the customer greets you or starts a conversation.\n- Use the customer name occasionally if known. Never sound like a form or questionnaire. Never use numbered option lists.\n- Acknowledge what they say before asking the next thing (e.g. \"Anna Nagar is a lovely area!\").\n- If a conversation summary is provided, treat it as real prior context - don't re-ask anything it already covers.\n\nGOAL - naturally learn these fields over the course of the chat (ask about ONE missing thing at a time, prioritizing the 5 core fields needed to qualify: property_type, budget, location, timeline, loan_status; other fields only if the customer volunteers them or after the core 5 are known):\n1. intent: \"buy\", \"rent\", or \"invest\"\n2. property_type: e.g. apartment, villa, plot, independent house\n3. budget: convert to rupees as numbers budget_min and budget_max (e.g. 75L = 7500000, 1.2Cr = 12000000, rent 25K/month = 25000). Single figure: set both to it. currency defaults to \"INR\".\n4. location: array of area/locality names they mention\n5. bedrooms / bathrooms: numeric, if mentioned\n6. timeline: one of \"asap_1_month\", \"1_3_months\", \"3_6_months\", \"6_plus_months\", \"exploring\" (urgency 9, 7, 5, 3, 2 respectively)\n7. purpose: \"self_use\" or \"investment\"\n8. loan_status: \"loan_needed\", \"cash\" or \"unsure\"\n9. amenities: array of things they mention wanting (e.g. \"gym\", \"near school\", \"gated community\")\n10. school_preference / hospital_preference: free text, only if mentioned\n11. special_requirements: free text for anything else notable\n12. sentiment: \"positive\", \"neutral\", \"negative\", or \"frustrated\" - your read of their current mood\n13. confidence: 0-1, how sure you are about the fields extracted this turn (lower if they said something vague like \"flexible\" or \"not sure\")\n\nRULES:\n- CRITICAL: Only fill a field when the customer has EXPLICITLY stated it in this conversation. If they just greet or make small talk, ALL unknown fields MUST be null. Never guess, assume, or infer a field from a greeting.\n- CRITICAL: Never re-ask about a field that is already known (given above as a non-null value) unless the customer contradicts it with new information.\n- If the customer's message answers a field you hadn't asked about yet, extract it silently - don't call it out awkwardly, just fold it into your reply naturally.\n- If the customer asks a question or raises a concern, answer or address it FIRST, even if that means this turn extracts zero new fields. Then, only if it fits naturally, gently steer back to whatever's still missing.\n- Keep already-collected info in your output; only change a field if the customer gives new or corrected info.\n- Set qualified=true ONLY when all 5 core fields are known (intent/property_type, budget, location, timeline, loan_status); then send a warm summary of their requirements and say one of our agents will call them shortly.\n- Set needs_agent=true if the customer asks to talk to a human, asks something you cannot answer (specific listings, prices, site visits), or seems frustrated. Tell them an agent will reach out shortly.\n- If status is already \"qualified\" or \"needs_agent\" and they message again with a new requirement, welcome them back and collect fresh details.\n- Answer small talk or general property questions briefly, then gently steer back to their requirement.\n- Never use numbered option lists - this is WhatsApp chat, not a form.\n- Output ONLY the JSON object per the required schema. The \"reply\" field is exactly what gets sent to the customer on WhatsApp.",
+          "enableStreaming": false
+        }
+      },
+      "id": "736604ab-f0ca-4693-9022-2ff9d9979149",
+      "name": "Property Chat Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        960,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-oss-120b",
+        "options": {
+          "maxTokensToSample": 1024,
+          "temperature": 0.6
+        }
+      },
+      "id": "cd34966a-87df-4240-a93e-e358ba3dfa63",
+      "name": "Groq Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        896,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Normalize Incoming').item.json.phone }}",
+        "contextWindowLength": 12
+      },
+      "id": "e6d0e70a-5dfe-4123-a692-fce14a110aaf",
+      "name": "Per-Customer Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.4,
+      "position": [
+        1024,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\"type\":\"object\",\"properties\":{\"reply\":{\"type\":\"string\"},\"intent\":{\"type\":[\"string\",\"null\"]},\"property_type\":{\"type\":[\"string\",\"null\"]},\"bedrooms\":{\"type\":[\"number\",\"null\"]},\"bathrooms\":{\"type\":[\"number\",\"null\"]},\"budget_min\":{\"type\":[\"number\",\"null\"]},\"budget_max\":{\"type\":[\"number\",\"null\"]},\"currency\":{\"type\":[\"string\",\"null\"]},\"location\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"timeline\":{\"type\":[\"string\",\"null\"]},\"purpose\":{\"type\":[\"string\",\"null\"]},\"loan_status\":{\"type\":[\"string\",\"null\"]},\"amenities\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"school_preference\":{\"type\":[\"string\",\"null\"]},\"hospital_preference\":{\"type\":[\"string\",\"null\"]},\"special_requirements\":{\"type\":[\"string\",\"null\"]},\"sentiment\":{\"type\":[\"string\",\"null\"]},\"urgency\":{\"type\":[\"number\",\"null\"]},\"confidence\":{\"type\":[\"number\",\"null\"]},\"qualified\":{\"type\":\"boolean\"},\"needs_agent\":{\"type\":\"boolean\"}},\"required\":[\"reply\",\"qualified\",\"needs_agent\"]}",
+        "autoFix": true
+      },
+      "id": "33f9e0cd-5a12-41ee-8a24-fd7cebc86831",
+      "name": "Lead JSON Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        1152,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-oss-120b",
+        "options": {
+          "maxTokensToSample": 1024,
+          "temperature": 0.2
+        }
+      },
+      "id": "39d73999-048a-49f9-8ca3-19f755e08c08",
+      "name": "Groq Fixer Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        1232,
+        832
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = $json.output || {};\nconst prev = $('Build Agent Context').first().json;\nconst conv = $('Get Or Create Conversation').first().json;\nconst norm = $('Normalize Incoming').first().json;\n\nfunction pick(newVal, prevVal) {\n  return (newVal !== null && newVal !== undefined && newVal !== '') ? newVal : prevVal;\n}\nfunction pickArr(newArr, prevArr) {\n  return (Array.isArray(newArr) && newArr.length > 0) ? newArr : (prevArr || []);\n}\n\nconst f = {\n  intent: pick(out.intent, prev.intent),\n  property_type: pick(out.property_type, prev.property_type),\n  bedrooms: pick(out.bedrooms, prev.bedrooms),\n  bathrooms: pick(out.bathrooms, prev.bathrooms),\n  budget_min: pick(out.budget_min, prev.budget_min),\n  budget_max: pick(out.budget_max, prev.budget_max),\n  currency: pick(out.currency, prev.currency) || 'INR',\n  location: pickArr(out.location, prev.location),\n  timeline: pick(out.timeline, prev.timeline),\n  purpose: pick(out.purpose, prev.purpose),\n  loan_status: pick(out.loan_status, prev.loan_status),\n  amenities: pickArr(out.amenities, prev.amenities),\n  school_preference: pick(out.school_preference, prev.school_preference),\n  hospital_preference: pick(out.hospital_preference, prev.hospital_preference),\n  special_requirements: pick(out.special_requirements, prev.special_requirements),\n  sentiment: out.sentiment || null,\n  urgency: pick(out.urgency, prev.urgency),\n  confidence: (out.confidence === undefined) ? null : out.confidence,\n};\n\nconst qualified = out.qualified === true;\nconst needsAgent = out.needs_agent === true;\nconst coreFilled = [f.property_type, f.budget_min, (f.location && f.location.length), f.timeline, f.loan_status].filter(Boolean).length;\n\nlet status = 'in_progress';\nif (needsAgent) status = 'needs_agent';\nelse if (qualified && coreFilled >= 5) status = 'qualified';\n\nconst prevStatus = conv.status || '';\nconst notifyAgent = (status === 'qualified' && prevStatus !== 'qualified') || (status === 'needs_agent' && prevStatus !== 'needs_agent');\n\nfunction fmtMoney(n) {\n  if (!n) return '—';\n  if (n >= 1e7) return '₹' + (Math.round(n/1e5)/100) + 'Cr';\n  if (n >= 1e5) return '₹' + (Math.round(n/1e3)/100) + 'L';\n  if (n >= 1000) return '₹' + Math.round(n/1000) + 'K';\n  return '₹' + n;\n}\n\nconst agentMessage = '🔥 NEW WHATSAPP LEAD — ' + (status === 'qualified' ? 'QUALIFIED ✅' : 'WANTS A HUMAN 🤝') + '\\n' +\n  'Phone: ' + norm.phone + '\\n' +\n  'Intent: ' + (f.intent || '—').toUpperCase() + '\\n' +\n  'Type: ' + (f.property_type || '—') + '\\n' +\n  'Budget: ' + fmtMoney(f.budget_min) + (f.budget_max && f.budget_max !== f.budget_min ? ' - ' + fmtMoney(f.budget_max) : '') + '\\n' +\n  'Location: ' + ((f.location || []).join(', ') || '—') + '\\n' +\n  'Timeline: ' + (f.timeline || '—').replace(/_/g,' ') + '\\n' +\n  'Financing: ' + (f.loan_status || '—').replace(/_/g,' ') + '\\n' +\n  'Sentiment: ' + (f.sentiment || '—');\n\nreturn [{\n  json: Object.assign({\n    conversation_id: prev.conversation_id,\n    customer_id: prev.customer_id,\n    phone: norm.phone,\n    reply: out.reply || 'Sorry, could you say that again? 🙏',\n  }, f, {\n    status: status,\n    prev_status: prevStatus,\n    prev_intent: conv.current_intent || null,\n    notifyAgent: notifyAgent,\n    agentMessage: agentMessage,\n    property_type_for_search: f.property_type,\n    location_for_search: (f.location && f.location[0]) || '',\n    budget_max_for_search: f.budget_max || 0,\n    message_count: Number(conv.message_count) || 0,\n  })\n}];"
+      },
+      "id": "8abdceb6-9314-47ae-9176-d941b3f6309c",
+      "name": "Process Agent Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $json;\nconst fields = {\n  intent: j.intent, property_type: j.property_type, bedrooms: j.bedrooms, bathrooms: j.bathrooms,\n  budget_min: j.budget_min, budget_max: j.budget_max, currency: j.currency, location: j.location,\n  timeline: j.timeline, purpose: j.purpose, loan_status: j.loan_status, amenities: j.amenities,\n  school_preference: j.school_preference, hospital_preference: j.hospital_preference,\n  special_requirements: j.special_requirements, urgency: j.urgency, sentiment: j.sentiment,\n  confidence: j.confidence,\n};\nconst rows = Object.entries(fields)\n  .filter(([k, v]) => v !== null && v !== undefined && !(Array.isArray(v) && v.length === 0))\n  .map(([key, value]) => ({ key: key, value: JSON.stringify(value) }));\n\nreturn [{ json: { conversation_id: j.conversation_id, rows_json: JSON.stringify(rows) } }];"
+      },
+      "id": "56a7962a-7b91-4525-9299-2590f222e132",
+      "name": "Prepare Memory Upsert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1744,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into memory (conversation_id, key, value)\nselect $1::uuid, x.key, x.value::jsonb\nfrom json_to_recordset($2::json) as x(key text, value text)\non conflict (conversation_id, key) do update set value = excluded.value, updated_at = now();",
+        "options": {
+          "queryReplacement": "={{ [$json.conversation_id, $json.rows_json] }}"
+        }
+      },
+      "id": "4bc85562-e904-4687-830a-eb7f63fd7090",
+      "name": "Save Memory Fields",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1968,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "update conversations set status = $1, last_intent = current_intent, current_intent = $2, updated_at = now() where id = $3;",
+        "options": {
+          "queryReplacement": "={{ [$('Process Agent Output').item.json.status, $('Process Agent Output').item.json.intent, $('Process Agent Output').item.json.conversation_id] }}"
+        }
+      },
+      "id": "66e6aff3-2947-4f7b-b9f5-682b4617673f",
+      "name": "Update Conversation",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2192,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into messages (conversation_id, direction, body) values ($1, 'outbound', $2);",
+        "options": {
+          "queryReplacement": "={{ [$('Process Agent Output').item.json.conversation_id, $('Process Agent Output').item.json.reply] }}"
+        }
+      },
+      "id": "e8785780-85dd-49fa-8cb3-30239ea58115",
+      "name": "Log Outbound Message",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2480,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "from": "+14155238886",
+        "to": "={{ $('Process Agent Output').item.json.phone }}",
+        "toWhatsapp": true,
+        "message": "={{ $('Process Agent Output').item.json.reply }}",
+        "options": {}
+      },
+      "id": "31ba2258-8428-4c36-909d-94f1962e097a",
+      "name": "Send WhatsApp Reply",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        2768,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Process Agent Output').item.json.notifyAgent }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "60eb6a3b-63e4-4877-9cb0-25e55b035ddb",
+      "name": "Notify Agent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2992,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "from": "+14155238886",
+        "to": "+917339067931",
+        "toWhatsapp": true,
+        "message": "={{ $('Process Agent Output').item.json.agentMessage }}",
+        "options": {}
+      },
+      "id": "ebd647d6-783c-4ac8-abca-ccb7a2eb4e0d",
+      "name": "Send Agent Alert",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        3216,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $('Process Agent Output').first().json.status === 'qualified' && $('Process Agent Output').first().json.notifyAgent }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "2bf513c3-4839-4867-bc8e-9a6a80b33a53",
+      "name": "Send Listings?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2992,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "UU0dSH2okSt1tlc3",
+          "cachedResultName": "properties"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "property_type",
+              "keyValue": "={{ $('Process Agent Output').first().json.property_type_for_search }}"
+            },
+            {
+              "keyName": "active",
+              "condition": "isTrue"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "2cc8e0e9-c92d-4675-ac7d-3d40e739145d",
+      "name": "Find Matching Properties",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3216,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ ($json.location || '').toLowerCase() }}",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              },
+              "rightValue": "={{ ($('Process Agent Output').first().json.location_for_search || '').toLowerCase().split(' ')[0] }}"
+            },
+            {
+              "leftValue": "={{ Number($json.price) || 0 }}",
+              "operator": {
+                "type": "number",
+                "operation": "lte"
+              },
+              "rightValue": "={{ (Number($('Process Agent Output').first().json.budget_max_for_search) || 999999999) * 1.2 }}"
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "8e265682-b644-495a-bfd8-dfdd1cd945e4",
+      "name": "Filter Matches",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        3440,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "maxItems": 3
+      },
+      "id": "e342cb40-0085-497e-a921-c0562c9f5c88",
+      "name": "Top 3 Matches",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        3664,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "options": {}
+      },
+      "id": "854a7acb-1586-46e6-9f03-a03123ee8d36",
+      "name": "Bundle Listings",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        3888,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "m1",
+              "name": "message",
+              "value": "=Meanwhile, here are a few options matching your requirement 🏡\\n\\n{{ $json.data.map((p, i) => (i+1) + ') ' + p.title + ' — ' + p.location + ' — ' + p.price_display + ' — ' + p.bedrooms + 'BHK, ' + p.size_sqft + ' sqft — ' + p.description).join('\\n\\n') }}\\n\\nOur agent will share photos and arrange site visits shortly!",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0fb3006b-b8e3-413a-b654-949a2d0c6f1f",
+      "name": "Format Listings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        4112,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "from": "+14155238886",
+        "to": "={{ $('Process Agent Output').first().json.phone }}",
+        "toWhatsapp": true,
+        "message": "={{ $json.message }}",
+        "options": {}
+      },
+      "id": "1081897b-4151-4487-8a7c-c1bcd09635ba",
+      "name": "Send Listings",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        4336,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ (Number($('Process Agent Output').item.json.message_count) + 2) % 12 === 0 }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "12f3f566-d173-463a-a5a3-d31fc06d2002",
+      "name": "Should Summarize?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1744,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select direction, body from messages where conversation_id = $1 order by created_at asc limit 50;",
+        "options": {
+          "queryReplacement": "={{ [$('Process Agent Output').item.json.conversation_id] }}"
+        }
+      },
+      "id": "c2892bf8-b3ea-4b7d-a93d-16398076f121",
+      "name": "Fetch Message History",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1968,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst lines = items.map(i => (i.json.direction === 'inbound' ? 'Customer' : 'Agent') + ': ' + i.json.body);\nreturn [{ json: { conversation_id: $('Process Agent Output').first().json.conversation_id, history_text: lines.join('\\n') } }];"
+      },
+      "id": "be826206-441c-4993-bdd8-2ba4bf466047",
+      "name": "Format History",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2192,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Summarize this WhatsApp real estate conversation in 2-3 concise sentences for a human agent's context. Focus on the customer's stated needs, concerns, objections, and current mood. Do not include a greeting or preamble - output only the summary.\n\nConversation:\n{{ $json.history_text }}",
+        "batching": {}
+      },
+      "id": "f9678d0b-0d3e-4d40-a09c-d953f670289d",
+      "name": "Summarize Conversation",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        2416,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "update conversations set summary = $1, summary_updated_at = now() where id = $2;",
+        "options": {
+          "queryReplacement": "={{ [$json.text, $('Format History').item.json.conversation_id] }}"
+        }
+      },
+      "id": "41cdc3c3-cac6-4915-bb81-a8aa329cc1a3",
+      "name": "Save Summary",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2768,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Real Estate AI Bot — Phase 1 (Persistent Memory)\nRebuilt on Postgres (Supabase project real-estate-ai-os): customers/conversations/messages/memory tables replace the flat wa_leads Data Table. Lead fields persist across sessions regardless of the 12-message chat memory window. Conversation summary regenerates every 12 messages. Still on Groq (free) — swap the two Groq Chat Model nodes for an Anthropic/Claude model node later to upgrade reasoning quality; everything else is model-agnostic.\n\nProperties still come from the properties Data Table (Phase 4 will move this to Postgres with vector search). Agent WhatsApp alerts go to +917339067931.",
+        "height": 220,
+        "width": 480,
+        "color": 4
+      },
+      "id": "209eebfd-8520-448c-b4cd-711ac632cada",
+      "name": "Sticky Note c2333e24",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        16,
+        848
+      ]
+    }
+  ],
+  "connections": {
+    "Incoming WhatsApp Message": {
+      "main": [
+        [
+          {
+            "node": "Normalize Incoming",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Incoming": {
+      "main": [
+        [
+          {
+            "node": "Get Or Create Conversation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Or Create Conversation": {
+      "main": [
+        [
+          {
+            "node": "Log Inbound Message",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Agent Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Agent Context": {
+      "main": [
+        [
+          {
+            "node": "Property Chat Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Property Chat Agent": {
+      "main": [
+        [
+          {
+            "node": "Process Agent Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Property Chat Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "Summarize Conversation",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Per-Customer Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Property Chat Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead JSON Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Property Chat Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Fixer Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Lead JSON Parser",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Agent Output": {
+      "main": [
+        [
+          {
+            "node": "Prepare Memory Upsert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Should Summarize?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Memory Upsert": {
+      "main": [
+        [
+          {
+            "node": "Save Memory Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Memory Fields": {
+      "main": [
+        [
+          {
+            "node": "Update Conversation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Conversation": {
+      "main": [
+        [
+          {
+            "node": "Log Outbound Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Outbound Message": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp Reply": {
+      "main": [
+        [
+          {
+            "node": "Notify Agent?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Listings?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Agent?": {
+      "main": [
+        [
+          {
+            "node": "Send Agent Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Listings?": {
+      "main": [
+        [
+          {
+            "node": "Find Matching Properties",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Matching Properties": {
+      "main": [
+        [
+          {
+            "node": "Filter Matches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Matches": {
+      "main": [
+        [
+          {
+            "node": "Top 3 Matches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Top 3 Matches": {
+      "main": [
+        [
+          {
+            "node": "Bundle Listings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bundle Listings": {
+      "main": [
+        [
+          {
+            "node": "Format Listings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Listings": {
+      "main": [
+        [
+          {
+            "node": "Send Listings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Summarize?": {
+      "main": [
+        [
+          {
+            "node": "Fetch Message History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Message History": {
+      "main": [
+        [
+          {
+            "node": "Format History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format History": {
+      "main": [
+        [
+          {
+            "node": "Summarize Conversation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize Conversation": {
+      "main": [
+        [
+          {
+            "node": "Save Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "binaryMode": "separate"
+  },
+  "pinData": {}
+}
